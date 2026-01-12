@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="64" fill="#09090b"/>
+  <g fill="#22c55e">
+    <!-- Dumbbell icon -->
+    <rect x="96" y="224" width="64" height="64" rx="8"/>
+    <rect x="352" y="224" width="64" height="64" rx="8"/>
+    <rect x="160" y="240" width="192" height="32" rx="4"/>
+    <rect x="80" y="176" width="32" height="160" rx="16"/>
+    <rect x="400" y="176" width="32" height="160" rx="16"/>
+  </g>
+  <text x="256" y="400" text-anchor="middle" font-family="Arial, sans-serif" font-size="80" font-weight="bold" fill="#22c55e">GYM</text>
+</svg>

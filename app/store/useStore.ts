@@ -11,7 +11,14 @@ import type {
   Exercise,
   ExerciseLog,
   SetLog,
+  ProgressPhoto,
+  WaterLog,
+  DailyWater,
+  Meal,
+  UserAchievements,
+  ExerciseHistory,
 } from '../types';
+import { ACHIEVEMENTS } from '../types';
 
 interface AppState {
   // User Profile
@@ -48,9 +55,40 @@ interface AppState {
   deleteBodyMeasurement: (id: string) => void;
   getLatestMeasurement: () => BodyMeasurement | null;
 
+  // Progress Photos
+  progressPhotos: ProgressPhoto[];
+  addProgressPhoto: (photo: ProgressPhoto) => void;
+  deleteProgressPhoto: (id: string) => void;
+
+  // Water Tracking
+  dailyWater: DailyWater[];
+  addWaterLog: (date: string, amount: number) => void;
+  removeWaterLog: (date: string, logId: string) => void;
+  getDailyWater: (date: string) => DailyWater | null;
+
+  // Meals
+  meals: Meal[];
+  addMeal: (meal: Meal) => void;
+  updateMeal: (id: string, meal: Partial<Meal>) => void;
+  deleteMeal: (id: string) => void;
+  getMealsByDate: (date: string) => Meal[];
+
+  // Achievements
+  userAchievements: UserAchievements;
+  checkAndUnlockAchievements: () => string[];
+
+  // Exercise History
+  exerciseHistory: ExerciseHistory[];
+  getExerciseHistory: (exerciseName: string) => ExerciseHistory | null;
+  updateExerciseHistory: (exerciseName: string, record: ExerciseHistory['records'][0]) => void;
+
   // UI State
   selectedDate: string;
   setSelectedDate: (date: string) => void;
+  
+  // Undo functionality
+  lastAction: { type: string; data: unknown } | null;
+  setLastAction: (action: { type: string; data: unknown } | null) => void;
 }
 
 const generateId = () => Math.random().toString(36).substring(2, 15);
@@ -194,6 +232,24 @@ const initialProfile: UserProfile = {
   preferredHeightUnit: 'cm',
   goals: ['Perder gordura', 'Ganhar massa muscular', 'Melhorar condicionamento'],
   gymName: 'Academia Starvip',
+  defaultRestTime: 60,
+  soundEnabled: true,
+  notificationsEnabled: true,
+  theme: 'dark',
+  dailyWaterGoal: 2500,
+};
+
+const initialAchievements: UserAchievements = {
+  unlockedIds: [],
+  stats: {
+    totalWorkouts: 0,
+    currentStreak: 0,
+    longestStreak: 0,
+    totalVolume: 0,
+    maxWeightLifted: 0,
+    measurementsLogged: 1, // já tem uma medição inicial
+    photosTaken: 0,
+  },
 };
 
 export const useStore = create<AppState>()(
@@ -354,14 +410,92 @@ export const useStore = create<AppState>()(
         set((state) => {
           if (!state.currentSession) return state;
           
+          // Calcular volume total
+          let totalVolume = 0;
+          let maxWeight = state.userAchievements.stats.maxWeightLifted;
+          
+          state.currentSession.exercises.forEach((exercise) => {
+            exercise.sets.forEach((set) => {
+              if (set.completed) {
+                const weight = set.weightUnit === 'lbs' ? set.weight * 0.453592 : set.weight;
+                totalVolume += weight * set.reps;
+                if (weight > maxWeight) maxWeight = weight;
+              }
+            });
+          });
+          
           const completedSession: WorkoutSession = {
             ...state.currentSession,
             completed: true,
+            totalVolume,
           };
+          
+          // Calcular streak
+          const today = new Date().toDateString();
+          const lastWorkout = state.workoutSessions[state.workoutSessions.length - 1];
+          let newStreak = state.userAchievements.stats.currentStreak;
+          
+          if (lastWorkout) {
+            const lastDate = new Date(lastWorkout.date);
+            const yesterday = new Date();
+            yesterday.setDate(yesterday.getDate() - 1);
+            
+            if (lastDate.toDateString() === yesterday.toDateString() || lastDate.toDateString() === today) {
+              newStreak += 1;
+            } else {
+              newStreak = 1;
+            }
+          } else {
+            newStreak = 1;
+          }
+          
+          const newStats = {
+            ...state.userAchievements.stats,
+            totalWorkouts: state.userAchievements.stats.totalWorkouts + 1,
+            totalVolume: state.userAchievements.stats.totalVolume + totalVolume,
+            maxWeightLifted: maxWeight,
+            currentStreak: newStreak,
+            longestStreak: Math.max(state.userAchievements.stats.longestStreak, newStreak),
+          };
+          
+          // Atualizar histórico de exercícios
+          const updatedHistory = [...state.exerciseHistory];
+          state.currentSession.exercises.forEach((exercise) => {
+            const maxExWeight = Math.max(...exercise.sets.filter(s => s.completed).map(s => s.weight));
+            const maxExReps = Math.max(...exercise.sets.filter(s => s.completed).map(s => s.reps));
+            const exVolume = exercise.sets.filter(s => s.completed).reduce((sum, s) => sum + s.weight * s.reps, 0);
+            
+            const record = {
+              date: new Date().toISOString().split('T')[0],
+              maxWeight: maxExWeight || 0,
+              maxReps: maxExReps || 0,
+              totalVolume: exVolume,
+              sets: exercise.sets.filter(s => s.completed),
+            };
+            
+            const existingIdx = updatedHistory.findIndex(
+              h => h.exerciseName.toLowerCase() === exercise.exerciseName.toLowerCase()
+            );
+            
+            if (existingIdx >= 0) {
+              updatedHistory[existingIdx] = {
+                ...updatedHistory[existingIdx],
+                records: [...updatedHistory[existingIdx].records, record],
+              };
+            } else {
+              updatedHistory.push({
+                exerciseId: generateId(),
+                exerciseName: exercise.exerciseName,
+                records: [record],
+              });
+            }
+          });
           
           return {
             workoutSessions: [...state.workoutSessions, completedSession],
             currentSession: null,
+            userAchievements: { ...state.userAchievements, stats: newStats },
+            exerciseHistory: updatedHistory,
           };
         }),
       
@@ -403,9 +537,184 @@ export const useStore = create<AppState>()(
         );
       },
 
+      // Progress Photos
+      progressPhotos: [],
+      
+      addProgressPhoto: (photo) =>
+        set((state) => {
+          const newStats = { ...state.userAchievements.stats, photosTaken: state.userAchievements.stats.photosTaken + 1 };
+          return {
+            progressPhotos: [...state.progressPhotos, photo],
+            userAchievements: { ...state.userAchievements, stats: newStats },
+          };
+        }),
+      
+      deleteProgressPhoto: (id) =>
+        set((state) => ({
+          progressPhotos: state.progressPhotos.filter((p) => p.id !== id),
+        })),
+
+      // Water Tracking
+      dailyWater: [],
+      
+      addWaterLog: (date, amount) =>
+        set((state) => {
+          const existingDay = state.dailyWater.find((d) => d.date === date);
+          const log: WaterLog = {
+            id: generateId(),
+            date,
+            amount,
+            time: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+          };
+          
+          if (existingDay) {
+            return {
+              dailyWater: state.dailyWater.map((d) =>
+                d.date === date
+                  ? { ...d, total: d.total + amount, logs: [...d.logs, log] }
+                  : d
+              ),
+            };
+          }
+          
+          const newDay: DailyWater = {
+            date,
+            total: amount,
+            goal: state.userProfile?.dailyWaterGoal || 2500,
+            logs: [log],
+          };
+          
+          return { dailyWater: [...state.dailyWater, newDay] };
+        }),
+      
+      removeWaterLog: (date, logId) =>
+        set((state) => ({
+          dailyWater: state.dailyWater.map((d) =>
+            d.date === date
+              ? {
+                  ...d,
+                  logs: d.logs.filter((l) => l.id !== logId),
+                  total: d.total - (d.logs.find((l) => l.id === logId)?.amount || 0),
+                }
+              : d
+          ),
+        })),
+      
+      getDailyWater: (date) => {
+        const state = get();
+        return state.dailyWater.find((d) => d.date === date) || null;
+      },
+
+      // Meals
+      meals: [],
+      
+      addMeal: (meal) =>
+        set((state) => ({
+          meals: [...state.meals, meal],
+        })),
+      
+      updateMeal: (id, mealUpdate) =>
+        set((state) => ({
+          meals: state.meals.map((m) => (m.id === id ? { ...m, ...mealUpdate } : m)),
+        })),
+      
+      deleteMeal: (id) =>
+        set((state) => ({
+          meals: state.meals.filter((m) => m.id !== id),
+        })),
+      
+      getMealsByDate: (date) => {
+        const state = get();
+        return state.meals.filter((m) => m.date === date);
+      },
+
+      // Achievements
+      userAchievements: initialAchievements,
+      
+      checkAndUnlockAchievements: () => {
+        const state = get();
+        const { stats, unlockedIds } = state.userAchievements;
+        const newlyUnlocked: string[] = [];
+        
+        ACHIEVEMENTS.forEach((achievement) => {
+          if (unlockedIds.includes(achievement.id)) return;
+          
+          let unlocked = false;
+          switch (achievement.requirement.type) {
+            case 'workouts_completed':
+              unlocked = stats.totalWorkouts >= achievement.requirement.value;
+              break;
+            case 'streak_days':
+              unlocked = stats.currentStreak >= achievement.requirement.value;
+              break;
+            case 'total_volume':
+              unlocked = stats.totalVolume >= achievement.requirement.value;
+              break;
+            case 'measurements_logged':
+              unlocked = stats.measurementsLogged >= achievement.requirement.value;
+              break;
+            case 'photos_taken':
+              unlocked = stats.photosTaken >= achievement.requirement.value;
+              break;
+          }
+          
+          if (unlocked) {
+            newlyUnlocked.push(achievement.id);
+          }
+        });
+        
+        if (newlyUnlocked.length > 0) {
+          set((state) => ({
+            userAchievements: {
+              ...state.userAchievements,
+              unlockedIds: [...state.userAchievements.unlockedIds, ...newlyUnlocked],
+            },
+          }));
+        }
+        
+        return newlyUnlocked;
+      },
+
+      // Exercise History
+      exerciseHistory: [],
+      
+      getExerciseHistory: (exerciseName) => {
+        const state = get();
+        return state.exerciseHistory.find((h) => h.exerciseName.toLowerCase() === exerciseName.toLowerCase()) || null;
+      },
+      
+      updateExerciseHistory: (exerciseName, record) =>
+        set((state) => {
+          const existing = state.exerciseHistory.find(
+            (h) => h.exerciseName.toLowerCase() === exerciseName.toLowerCase()
+          );
+          
+          if (existing) {
+            return {
+              exerciseHistory: state.exerciseHistory.map((h) =>
+                h.exerciseName.toLowerCase() === exerciseName.toLowerCase()
+                  ? { ...h, records: [...h.records, record] }
+                  : h
+              ),
+            };
+          }
+          
+          const newHistory: ExerciseHistory = {
+            exerciseId: generateId(),
+            exerciseName,
+            records: [record],
+          };
+          
+          return { exerciseHistory: [...state.exerciseHistory, newHistory] };
+        }),
+
       // UI State
       selectedDate: new Date().toISOString().split('T')[0],
       setSelectedDate: (date) => set({ selectedDate: date }),
+      
+      // Undo functionality
+      lastAction: null,
+      setLastAction: (action) => set({ lastAction: action }),
     }),
     {
       name: 'my-gym-storage',
